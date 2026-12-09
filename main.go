@@ -22,7 +22,6 @@ import (
 	"github.com/IceWhaleTech/CasaOS-Common/utils/file"
 	"github.com/IceWhaleTech/CasaOS-Common/utils/logger"
 	"github.com/coreos/go-systemd/daemon"
-	"github.com/robfig/cron/v3"
 	"go.uber.org/zap"
 
 	util_http "github.com/IceWhaleTech/CasaOS-Common/utils/http"
@@ -78,30 +77,12 @@ func main() {
 		config.RemoveRuntimeIfNoNvidiaGPUFlag = *removeRuntimeIfNoNvidiaGPUFlag
 	}
 
-	// setup cron
-	{
-		crontab := cron.New(cron.WithSeconds())
-
-		// schedule async v2job to get v2 appstore list
-		go func() {
-			// run once at startup
-			if err := service.MyService.AppStoreManagement().UpdateCatalog(); err != nil {
-				logger.Error("error when updating AppStore catalog at startup", zap.Error(err))
-			}
-		}()
-
-		if _, err := crontab.AddFunc("@every 10m", func() {
-			if err := service.MyService.AppStoreManagement().UpdateCatalog(); err != nil {
-				logger.Error("error when updating AppStore catalog", zap.Error(err))
-			}
-		}); err != nil {
-			panic(err)
+	// initial catalog warm-up (subsequent refreshes run on demand via Catalog() TTL)
+	go func() {
+		if err := service.MyService.AppStoreManagement().UpdateCatalog(); err != nil {
+			logger.Error("error when updating AppStore catalog at startup", zap.Error(err))
 		}
-
-		crontab.Start()
-		defer crontab.Stop()
-
-	}
+	}()
 
 	// register at message bus
 	{

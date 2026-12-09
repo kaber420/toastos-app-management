@@ -388,6 +388,7 @@ func (a *ComposeApp) Up(ctx context.Context, service api.Service) error {
 func (a *ComposeApp) UpWithCheckRequire(ctx context.Context, service api.Service) error {
 	// prepare source path for volumes if not exist
 	for i, app := range a.Services {
+		uid, gid, hasUID := parseUIDGIDPair(app.User, app.Environment)
 		for _, volume := range app.Volumes {
 			if _, ok := a.Volumes[volume.Source]; ok {
 				// this is a internal volume, so skip.
@@ -395,6 +396,14 @@ func (a *ComposeApp) UpWithCheckRequire(ctx context.Context, service api.Service
 			}
 
 			path := volume.Source
+			if !volume.ReadOnly && hasUID {
+				if err := PrepareBindMountViaLocalStorage(path, uid, gid, volume.ReadOnly); err != nil {
+					go PublishEventWrapper(ctx, common.EventTypeContainerStartError, map[string]string{
+						common.PropertyTypeMessage.Name: err.Error(),
+					})
+					return err
+				}
+			}
 			if err := file.IsNotExistMkDir(path); err != nil {
 				go PublishEventWrapper(ctx, common.EventTypeContainerStartError, map[string]string{
 					common.PropertyTypeMessage.Name: err.Error(),

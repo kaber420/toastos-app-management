@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/IceWhaleTech/CasaOS-AppManagement/common"
@@ -523,10 +524,45 @@ func ArchiveContainer(ctx echo.Context) error {
 // @Security ApiKeyAuth
 // @Success 200 {string} string "ok"
 // @Router /app/usage [get]
-func AppUsageList(ctx echo.Context) error {
+var (
+	appUsageCacheMu  sync.Mutex
+	appUsageCacheVal []model.DockerStatsModel
+	appUsageCacheAt  time.Time
+)
+
+const appUsageCacheTTL = 3 * time.Second
+
+func getCachedContainerStats() []model.DockerStatsModel {
+	appUsageCacheMu.Lock()
+	defer appUsageCacheMu.Unlock()
+
+	if appUsageCacheVal != nil && time.Since(appUsageCacheAt) < appUsageCacheTTL {
+		return appUsageCacheVal
+	}
 	list := service.MyService.Docker().GetContainerStats()
+	appUsageCacheVal = list
+	appUsageCacheAt = time.Now()
+	return list
+}
+
+func AppUsageList(ctx echo.Context) error {
+	list := getCachedContainerStats()
 	return ctx.JSON(common_err.SUCCESS, &modelCommon.Result{Success: common_err.SUCCESS, Message: common_err.GetMsg(common_err.SUCCESS), Data: list})
-	// return ctx.JSON(common_err.SUCCESS, &modelCommon.Result{Success: common_err.SUCCESS, Message: common_err.GetMsg(common_err.SUCCESS), Data: nil})
+}
+
+func GetContainerMounts(ctx echo.Context) error {
+	list, err := service.ListContainerMountsWithPermissions(ctx.Request().Context())
+	if err != nil {
+		return ctx.JSON(http.StatusInternalServerError, &modelCommon.Result{
+			Success: common_err.SERVICE_ERROR,
+			Message: err.Error(),
+		})
+	}
+	return ctx.JSON(common_err.SUCCESS, &modelCommon.Result{
+		Success: common_err.SUCCESS,
+		Message: common_err.GetMsg(common_err.SUCCESS),
+		Data:    list,
+	})
 }
 
 func GetDockerDaemonConfiguration(ctx echo.Context) error {

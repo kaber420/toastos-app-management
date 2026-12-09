@@ -22,12 +22,17 @@ import (
 
 var ErrAppStoreSourceExists = fmt.Errorf("appstore source already exists")
 
+const catalogRefreshTTL = 30 * time.Minute
+
 type AppStoreManagement struct {
 	isAppUpgradable      gcache.Cache
 	defaultAppStore      AppStore
 	isAppUpgrading       sync.Map
 	onAppStoreRegister   []func(string) error
 	onAppStoreUnregister []func(string) error
+	catalogRefreshMu     sync.Mutex
+	lastCatalogRefresh   time.Time
+	catalogRefreshing    bool
 }
 
 func (a *AppStoreManagement) AppStoreList() []codegen.AppStoreMetadata {
@@ -379,7 +384,27 @@ func (a *AppStoreManagement) Recommend() ([]string, error) {
 	return recommend, nil
 }
 
+func (a *AppStoreManagement) maybeRefreshCatalogAsync() {
+	a.catalogRefreshMu.Lock()
+	if a.catalogRefreshing || (!a.lastCatalogRefresh.IsZero() && time.Since(a.lastCatalogRefresh) < catalogRefreshTTL) {
+		a.catalogRefreshMu.Unlock()
+		return
+	}
+	a.catalogRefreshing = true
+	a.catalogRefreshMu.Unlock()
+
+	go func() {
+		if err := a.UpdateCatalog(); err != nil {
+			logger.Error("error when updating AppStore catalog on demand", zap.Error(err))
+		}
+		a.catalogRefreshMu.Lock()
+		a.catalogRefreshing = false
+		a.catalogRefreshMu.Unlock()
+	}()
+}
+
 func (a *AppStoreManagement) Catalog() (map[string]*ComposeApp, error) {
+	a.maybeRefreshCatalogAsync()
 	catalog := map[string]*ComposeApp{}
 
 	appStoreMap, err := a.AppStoreMap()
@@ -440,6 +465,10 @@ func (a *AppStoreManagement) UpdateCatalog() error {
 
 	// clean cache
 	a.isAppUpgradable.Purge()
+
+	a.catalogRefreshMu.Lock()
+	a.lastCatalogRefresh = time.Now()
+	a.catalogRefreshMu.Unlock()
 
 	return nil
 }
