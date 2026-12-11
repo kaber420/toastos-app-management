@@ -9,12 +9,10 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/IceWhaleTech/CasaOS-AppManagement/pkg/config"
 	"github.com/IceWhaleTech/CasaOS-Common/utils/logger"
 	"github.com/docker/docker/api/types"
 	"github.com/docker/docker/api/types/mount"
@@ -144,20 +142,6 @@ func parseUIDGIDFromEnvSlice(userStr string, envSlice []string) (int, int, bool)
 	return parseUIDGIDPair("", envMap)
 }
 
-func resolveLocalStorageBaseURL() string {
-	routesPath := filepath.Join(config.CommonInfo.RuntimePath, "routes.json")
-	data, err := os.ReadFile(routesPath)
-	if err == nil {
-		var routes map[string]string
-		if json.Unmarshal(data, &routes) == nil {
-			if target, ok := routes["/v1/storage"]; ok && target != "" {
-				return strings.TrimRight(target, "/")
-			}
-		}
-	}
-	return "http://127.0.0.1"
-}
-
 // PrepareBindMountViaLocalStorage asks local-storage to prepare a new bind mount
 // directory with target uid/gid ownership before container start.
 func PrepareBindMountViaLocalStorage(path string, uid, gid int, readOnly bool) error {
@@ -176,9 +160,8 @@ func PrepareBindMountViaLocalStorage(path string, uid, gid int, readOnly bool) e
 		return err
 	}
 
-	baseURL := resolveLocalStorageBaseURL()
-	httpClient := &http.Client{Timeout: 3 * time.Second}
-	resp, err := httpClient.Post(baseURL+"/v1/storage/mounts/prepare", "application/json", bytes.NewReader(body))
+	httpClient := newLocalStorageUnixClient(3 * time.Second)
+	resp, err := httpClient.Post("http://unix/v1/storage/mounts/prepare", "application/json", bytes.NewReader(body))
 	if err == nil {
 		defer resp.Body.Close()
 		if resp.StatusCode == http.StatusOK {
@@ -283,9 +266,8 @@ func ListContainerMountsWithPermissions(ctx context.Context) ([]ContainerMountSt
 		return nil, err
 	}
 
-	baseURL := resolveLocalStorageBaseURL()
-	httpClient := &http.Client{Timeout: 5 * time.Second}
-	resp, err := httpClient.Post(baseURL+"/v1/storage/mounts/inspect", "application/json", bytes.NewReader(reqBody))
+	httpClient := newLocalStorageUnixClient(5 * time.Second)
+	resp, err := httpClient.Post("http://unix/v1/storage/mounts/inspect", "application/json", bytes.NewReader(reqBody))
 	if err != nil {
 		return nil, fmt.Errorf("failed to inspect mounts via local-storage: %w", err)
 	}

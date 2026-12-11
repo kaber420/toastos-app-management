@@ -48,7 +48,7 @@ func NewService(RuntimePath string) Services {
 
 	return &store{
 		gateway: gatewayManagement,
-		notify:  external.NewNotifyService(RuntimePath),
+		notify:  NewUnixNotifyService(""),
 
 		appStoreManagement: NewAppStoreManagement(),
 
