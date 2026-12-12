@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -39,8 +38,8 @@ import (
 )
 
 var (
-	dataStats = &sync.Map{}
-	isFinish  bool
+	dataStats        = &sync.Map{}
+	containerStatsMu sync.Mutex
 
 	NewVersionApp map[string]string // TODO - make use of NewVersionApp map
 )
@@ -77,101 +76,79 @@ type DockerService interface {
 
 type dockerService struct{}
 
-// FIXME - should use WebSocket or SocketIO instead of HTTP polling (tiger)
-func getContainerStats() {
+// GetContainerStats collects a single-shot snapshot of running container stats.
+func (ds *dockerService) GetContainerStats() []model.DockerStatsModel {
+	containerStatsMu.Lock()
+	defer containerStatsMu.Unlock()
+
 	cli, err := client2.NewClientWithOpts(client2.FromEnv, client2.WithAPIVersionNegotiation())
 	if err != nil {
-		return
+		logger.Error("Failed to create docker client", zap.Error(err))
+		return []model.DockerStatsModel{}
 	}
 	defer cli.Close()
 
-	ctx := context.Background()
-	ctx, cancel := context.WithCancel(ctx)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
 
-	containers, err := cli.ContainerList(context.Background(), types.ContainerListOptions{All: true})
+	containers, err := cli.ContainerList(ctx, types.ContainerListOptions{All: true})
 	if err != nil {
 		logger.Error("Failed to get container_list", zap.Any("err", err))
+		return []model.DockerStatsModel{}
 	}
-	for i := 0; i < 100; i++ {
-		if i%10 == 0 {
-			containers, err = cli.ContainerList(context.Background(), types.ContainerListOptions{All: true})
+
+	if config.CasaOSGlobalVariables.AppChange {
+		config.CasaOSGlobalVariables.AppChange = false
+		dataStats.Range(func(key, value interface{}) bool {
+			dataStats.Delete(key)
+			return true
+		})
+	}
+
+	var temp sync.Map
+	var wg sync.WaitGroup
+	for _, v := range containers {
+		if v.State != "running" {
+			continue
+		}
+		wg.Add(1)
+		go func(v types.Container) {
+			defer wg.Done()
+			stats, err := cli.ContainerStatsOneShot(ctx, v.ID)
 			if err != nil {
-				logger.Error("Failed to get container_list", zap.Any("err", err))
-				continue
+				return
 			}
-		}
-		if config.CasaOSGlobalVariables.AppChange {
-			config.CasaOSGlobalVariables.AppChange = false
-			dataStats.Range(func(key, value interface{}) bool {
-				dataStats.Delete(key)
-				return true
-			})
-		}
+			defer stats.Body.Close()
 
-		var temp sync.Map
-		var wg sync.WaitGroup
-		for _, v := range containers {
-			if v.State != "running" {
-				continue
+			decoder := json.NewDecoder(stats.Body)
+			var data interface{}
+			if err := decoder.Decode(&data); err != nil {
+				return
 			}
-			wg.Add(1)
-			go func(v types.Container, i int) {
-				defer wg.Done()
-				stats, err := cli.ContainerStatsOneShot(ctx, v.ID)
-				if err != nil {
-					return
-				}
-				decoder := json.NewDecoder(stats.Body)
 
-				// data
-				var data interface{}
-				if err := decoder.Decode(&data); err == io.EOF {
-					return
-				}
-				m, _ := dataStats.Load(v.ID)
-				dockerStats := model.DockerStatsModel{}
-				if m != nil {
-					dockerStats.Previous = m.(model.DockerStatsModel).Data
-				}
+			m, _ := dataStats.Load(v.ID)
+			dockerStats := model.DockerStatsModel{}
+			if m != nil {
+				dockerStats.Previous = m.(model.DockerStatsModel).Data
+			}
 
-				// icon
-				if icon, ok := v.Labels[v1.V1LabelIcon]; ok {
-					dockerStats.Icon = icon
-				}
+			if icon, ok := v.Labels[v1.V1LabelIcon]; ok {
+				dockerStats.Icon = icon
+			}
 
-				dockerStats.Data = data
+			dockerStats.Data = data
+			if len(v.Names) > 0 {
 				dockerStats.Title = strings.ReplaceAll(v.Names[0], "/", "")
+			}
 
-				// @tiger - 不建议直接把依赖的数据结构封装返回。
-				//          如果依赖的数据结构有变化，应该在这里适配或者保存，这样更加对客户端负责
-				temp.Store(v.ID, dockerStats)
-				if i == 99 {
-					stats.Body.Close()
-				}
-			}(v, i)
-		}
-		wg.Wait()
-		dataStats = &temp
-		isFinish = true
-
-		time.Sleep(time.Second * 1)
+			temp.Store(v.ID, dockerStats)
+		}(v)
 	}
-	isFinish = false
-	cancel()
-}
+	wg.Wait()
+	dataStats = &temp
 
-func (ds *dockerService) GetContainerStats() []model.DockerStatsModel {
-	stream := true
-	for !isFinish {
-		if stream {
-			stream = false
-			go getContainerStats()
-		}
-		runtime.Gosched()
-	}
 	list := []model.DockerStatsModel{}
-
-	dataStats.Range(func(key, value interface{}) bool {
+	temp.Range(func(key, value interface{}) bool {
 		list = append(list, value.(model.DockerStatsModel))
 		return true
 	})

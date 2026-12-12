@@ -281,17 +281,26 @@ func (a *AppStoreManagement) AppStoreMap() (map[string]AppStore, error) {
 	return appStoreMap, nil
 }
 
+func (a *AppStoreManagement) orderedAppStores() []AppStore {
+	stores := make([]AppStore, 0, len(config.ServerInfo.AppStoreList))
+	for _, appStoreURL := range config.ServerInfo.AppStoreList {
+		appStore, err := AppStoreByURL(appStoreURL)
+		if err != nil {
+			continue
+		}
+		stores = append(stores, appStore)
+	}
+	return stores
+}
+
 // AppStore interface
 func (a *AppStoreManagement) CategoryMap() (map[string]codegen.CategoryInfo, error) {
-	appStoreMap, err := a.AppStoreMap()
-	if err != nil {
-		return nil, err
-	}
+	appStores := a.orderedAppStores()
 
 	allFailed := true
 
 	categoryMap := map[string]codegen.CategoryInfo{}
-	for _, appStore := range appStoreMap {
+	for _, appStore := range appStores {
 		c, err := appStore.CategoryMap()
 		if err != nil {
 			logger.Error("error while loading category map", zap.Error(err))
@@ -301,13 +310,16 @@ func (a *AppStoreManagement) CategoryMap() (map[string]codegen.CategoryInfo, err
 		allFailed = false
 
 		for name, category := range c {
-			categoryMap[name] = category
+			if _, exists := categoryMap[name]; !exists {
+				categoryMap[name] = category
+			}
 		}
 	}
 
 	if allFailed {
 		logger.Info("all appstores failed to load category map, using default")
 
+		var err error
 		categoryMap, err = a.defaultAppStore.CategoryMap()
 		if err != nil {
 			return nil, err
@@ -344,16 +356,12 @@ func (a *AppStoreManagement) CategoryMap() (map[string]codegen.CategoryInfo, err
 }
 
 func (a *AppStoreManagement) Recommend() ([]string, error) {
-	appStoreMap, err := a.AppStoreMap()
-	if err != nil {
-		logger.Error("error while loading appstore map", zap.Error(err))
-		return nil, err
-	}
+	appStores := a.orderedAppStores()
 
 	allFailed := true
 
 	recommend := []string{}
-	for _, appStore := range appStoreMap {
+	for _, appStore := range appStores {
 		r, err := appStore.Recommend()
 		if err != nil {
 			logger.Error("error while getting appstore recommend", zap.Error(err))
@@ -375,7 +383,7 @@ func (a *AppStoreManagement) Recommend() ([]string, error) {
 	}
 
 	logger.Info("Using default appstore")
-	recommend, err = a.defaultAppStore.Recommend()
+	recommend, err := a.defaultAppStore.Recommend()
 	if err != nil {
 		logger.Error("error while getting default appstore recommend list", zap.Error(err))
 		return nil, err
@@ -407,14 +415,11 @@ func (a *AppStoreManagement) Catalog() (map[string]*ComposeApp, error) {
 	a.maybeRefreshCatalogAsync()
 	catalog := map[string]*ComposeApp{}
 
-	appStoreMap, err := a.AppStoreMap()
-	if err != nil {
-		return nil, err
-	}
+	appStores := a.orderedAppStores()
 
 	allFailed := true
 
-	for _, appStore := range appStoreMap {
+	for _, appStore := range appStores {
 
 		c, err := appStore.Catalog()
 		if err != nil {
@@ -424,7 +429,9 @@ func (a *AppStoreManagement) Catalog() (map[string]*ComposeApp, error) {
 
 		allFailed = false
 		for storeAppID, composeApp := range c {
-			catalog[storeAppID] = composeApp
+			if _, exists := catalog[storeAppID]; !exists {
+				catalog[storeAppID] = composeApp
+			}
 		}
 	}
 
@@ -439,7 +446,7 @@ func (a *AppStoreManagement) Catalog() (map[string]*ComposeApp, error) {
 	}
 
 	logger.Info("Using default appstore")
-	catalog, err = a.defaultAppStore.Catalog()
+	catalog, err := a.defaultAppStore.Catalog()
 	if err != nil {
 		return map[string]*ComposeApp{}, err
 	}
@@ -474,12 +481,9 @@ func (a *AppStoreManagement) UpdateCatalog() error {
 }
 
 func (a *AppStoreManagement) ComposeApp(id string) (*ComposeApp, error) {
-	appStoreMap, err := a.AppStoreMap()
-	if err != nil {
-		return nil, err
-	}
+	appStores := a.orderedAppStores()
 
-	for _, appStore := range appStoreMap {
+	for _, appStore := range appStores {
 		composeApp, appErr := appStore.ComposeApp(id)
 		if appErr != nil {
 			logger.Error("error while getting appstore compose app", zap.Error(appErr))
