@@ -173,8 +173,17 @@ func (a *AppManagement) ComposeAppStoreInfoList(ctx echo.Context, params codegen
 		return *storeInfo
 	})
 
+	allSources := service.MyService.AppStoreManagement().CatalogSources()
+	sources := make(map[string]string, len(list))
+	for appStoreID := range list {
+		if sourceURL, ok := allSources[appStoreID]; ok {
+			sources[appStoreID] = sourceURL
+		}
+	}
+
 	data := &codegen.ComposeAppStoreInfoLists{
-		List: &list,
+		List:    &list,
+		Sources: &sources,
 	}
 
 	// installed

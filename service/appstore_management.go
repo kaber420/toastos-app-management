@@ -454,6 +454,26 @@ func (a *AppStoreManagement) Catalog() (map[string]*ComposeApp, error) {
 	return catalog, nil
 }
 
+func (a *AppStoreManagement) CatalogSources() map[string]string {
+	sources := map[string]string{}
+	for _, appStoreURL := range config.ServerInfo.AppStoreList {
+		appStore, err := AppStoreByURL(appStoreURL)
+		if err != nil {
+			continue
+		}
+		c, err := appStore.Catalog()
+		if err != nil {
+			continue
+		}
+		for storeAppID := range c {
+			if _, exists := sources[storeAppID]; !exists {
+				sources[storeAppID] = appStoreURL
+			}
+		}
+	}
+	return sources
+}
+
 func (a *AppStoreManagement) UpdateCatalog() error {
 	// reload config.
 	// the appstore may be change in runtime.

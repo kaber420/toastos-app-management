@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/IceWhaleTech/CasaOS-AppManagement/common"
@@ -72,6 +73,7 @@ func main() {
 
 		logger.LogInit(config.AppInfo.LogPath, config.AppInfo.LogSaveName, config.AppInfo.LogFileExt)
 
+		ensureDockerAPIVersion(ctx)
 		service.MyService = service.NewService(config.CommonInfo.RuntimePath)
 
 		config.RemoveRuntimeIfNoNvidiaGPUFlag = *removeRuntimeIfNoNvidiaGPUFlag
@@ -166,5 +168,45 @@ func main() {
 	err = s.Serve(listener) // not using http.serve() to fix G114: Use of net/http serve function that has no support for setting timeouts (see https://github.com/securego/gosec)
 	if err != nil {
 		panic(err)
+	}
+}
+
+func ensureDockerAPIVersion(ctx context.Context) {
+	if os.Getenv("DOCKER_API_VERSION") != "" {
+		return
+	}
+
+	sockPath := "/var/run/docker.sock"
+	if dh := strings.TrimSpace(os.Getenv("DOCKER_HOST")); dh != "" {
+		if !strings.HasPrefix(dh, "unix://") {
+			return
+		}
+		sockPath = strings.TrimPrefix(dh, "unix://")
+	}
+
+	pingCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+
+	client := &http.Client{
+		Transport: &http.Transport{
+			DialContext: func(dCtx context.Context, _, _ string) (net.Conn, error) {
+				return (&net.Dialer{}).DialContext(dCtx, "unix", sockPath)
+			},
+		},
+	}
+
+	req, err := http.NewRequestWithContext(pingCtx, http.MethodGet, "http://docker/_ping", nil)
+	if err != nil {
+		return
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return
+	}
+	defer resp.Body.Close()
+
+	if apiVer := strings.TrimSpace(resp.Header.Get("Api-Version")); apiVer != "" {
+		_ = os.Setenv("DOCKER_API_VERSION", apiVer)
+		logger.Info("detected Docker daemon API version", zap.String("api_version", apiVer))
 	}
 }
